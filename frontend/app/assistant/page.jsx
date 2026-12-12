@@ -381,7 +381,15 @@ export default function AssistantPage() {
     setIsLoading(true);
 
     try {
-      const res = await fetch(`${API_BASE}/api/ai/chat`, {
+      const url = `${API_BASE}/api/ai/chat`;
+      console.log("[Assistant] Sending message to:", url);
+      console.log("[Assistant] Payload:", { 
+        messageCount: newMessages.length,
+        sessionId,
+        chatId 
+      });
+      
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ 
@@ -390,6 +398,8 @@ export default function AssistantPage() {
           chatId,
         }),
       });
+      
+      console.log("[Assistant] Response status:", res.status, res.statusText);
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));

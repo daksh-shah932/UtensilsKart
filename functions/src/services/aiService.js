@@ -252,9 +252,9 @@ async function chat(messages, sessionId, chatId) {
   const genAI = new GoogleGenerativeAI(geminiKey);
 
   const MODELS = [
-    "gemini-3.8-flash",      // Latest stable Flash model
-    "gemini-3.6-flash",      // Previous stable Flash
-    "gemini-2.5-flash",      // Older but still available
+    "gemini-3.5-flash-lite", // Recommended fast Flash-Lite model
+    "gemini-3.1-flash-lite", // Fallback Flash-Lite model
+    "gemini-3-flash-preview", // Fallback Flash model
   ];
 
   let rawReply = null;
@@ -277,7 +277,7 @@ async function chat(messages, sessionId, chatId) {
         const lastMessage = messages[messages.length - 1].content;
         const result = await chatSession.sendMessage(lastMessage);
         return result.response.text();
-      }, 3, 1500);
+      }, 1, 1000);
 
       console.log(`[AI] Success with model: ${modelName}`);
       break;

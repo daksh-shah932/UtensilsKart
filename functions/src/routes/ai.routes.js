@@ -12,4 +12,7 @@ router.get("/health", aiController.health);
 // GET /api/ai/history - Get chat history for session
 router.get("/history", aiController.history);
 
+// POST /api/ai/image-search - Analyze image and find similar products
+router.post("/image-search", aiController.imageSearch);
+
 module.exports = router;

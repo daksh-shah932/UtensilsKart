@@ -62,7 +62,7 @@ async function chat(req, res) {
 async function health(req, res) {
   return res.json({ 
     status: "ready",
-    model: "gemini-3.8-flash",
+    model: "gemini-3.5-flash-lite",
     provider: "Google Gemini"
   });
 }

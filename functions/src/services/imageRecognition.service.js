@@ -110,7 +110,13 @@ async function findSimilarProducts(analysisResult, limit = 10) {
   });
 
   // Get all products (we'll filter and score in memory)
-  const allProducts = await productService.getProducts({});
+  const result = await productService.listProducts({
+    page: 1,
+    limit: 1000, // Get all products for matching
+  });
+  const allProducts = result.products || [];
+
+  console.log(`[ImageRecognition] Loaded ${allProducts.length} products from catalog`);
 
   // Calculate similarity score for each product
   const scoredProducts = allProducts.map((product) => {

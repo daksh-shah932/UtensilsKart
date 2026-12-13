@@ -1,6 +1,9 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const productService = require("./product.service");
 
+// Debug: verify this module is reloaded
+console.log("[ImageRecognition Service] Module loaded at:", new Date().toISOString());
+
 /**
  * Image Recognition Service using Gemini Vision API
  * Analyzes uploaded images to identify kitchen utensils and find similar products
@@ -127,17 +130,29 @@ async function findSimilarProducts(analysisResult, limit = 10) {
       score += 40;
     }
 
-    // Material match
-    if (material && product.material?.toLowerCase().includes(material.toLowerCase())) {
-      score += 25;
+    // Material match (VERY IMPORTANT - increased weight)
+    if (material && product.material) {
+      const productMaterial = product.material.toLowerCase();
+      const searchMaterial = material.toLowerCase();
+      
+      // Exact match
+      if (productMaterial === searchMaterial) {
+        score += 50; // Increased from 25 to 50
+      } 
+      // Partial match (e.g., "stainless steel" contains "steel")
+      else if (productMaterial.includes(searchMaterial) || searchMaterial.includes(productMaterial)) {
+        score += 30;
+      }
     }
 
     // Product type/name match
     if (productType) {
       const typeWords = productType.toLowerCase().split(" ");
       const productName = (product.name || "").toLowerCase();
-      const matchingWords = typeWords.filter((word) => productName.includes(word));
-      score += matchingWords.length * 10;
+      const matchingWords = typeWords.filter((word) => 
+        word.length > 3 && productName.includes(word) // Only words > 3 chars
+      );
+      score += matchingWords.length * 15; // Increased from 10 to 15
     }
 
     // Keyword matches in name, description, tags
@@ -145,8 +160,8 @@ async function findSimilarProducts(analysisResult, limit = 10) {
       const searchText =
         `${product.name} ${product.description} ${product.tags?.join(" ")}`.toLowerCase();
       keywords.forEach((keyword) => {
-        if (searchText.includes(keyword.toLowerCase())) {
-          score += 5;
+        if (keyword.length > 3 && searchText.includes(keyword.toLowerCase())) {
+          score += 8; // Increased from 5 to 8
         }
       });
     }
@@ -156,8 +171,8 @@ async function findSimilarProducts(analysisResult, limit = 10) {
       const productText =
         `${product.name} ${product.description} ${product.tags?.join(" ")}`.toLowerCase();
       features.forEach((feature) => {
-        if (productText.includes(feature.toLowerCase())) {
-          score += 3;
+        if (feature.length > 3 && productText.includes(feature.toLowerCase())) {
+          score += 5; // Increased from 3 to 5
         }
       });
     }
@@ -170,15 +185,20 @@ async function findSimilarProducts(analysisResult, limit = 10) {
     return { ...product, _similarityScore: score };
   });
 
-  // Filter products with score > 0 and sort by score
+  // Filter products with meaningful score (threshold: 15) and sort by score
   const matches = scoredProducts
-    .filter((p) => p._similarityScore > 0)
+    .filter((p) => p._similarityScore >= 15) // Increased from 0 to 15
     .sort((a, b) => b._similarityScore - a._similarityScore)
     .slice(0, limit);
 
   console.log(
-    `[ImageRecognition] Found ${matches.length} matches, top score: ${matches[0]?._similarityScore || 0}`
+    `[ImageRecognition] Found ${matches.length} matches (threshold: 15+), top score: ${matches[0]?._similarityScore || 0}`
   );
+
+  // If no good matches, return a helpful message
+  if (matches.length === 0) {
+    console.log("[ImageRecognition] No products scored above threshold. Catalog might not have this type.");
+  }
 
   return matches;
 }

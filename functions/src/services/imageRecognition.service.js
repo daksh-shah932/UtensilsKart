@@ -19,7 +19,7 @@ async function analyzeProductImage(base64Image, mimeType = "image/jpeg") {
   }
 
   const genAI = new GoogleGenerativeAI(geminiKey);
-  const model = genAI.getGenerativeModel({ model: "gemini-3.8-flash" });
+  const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
 
   const prompt = `You are a kitchen product expert. Analyze this image of a kitchen utensil/product and provide detailed information.
 

@@ -15,11 +15,14 @@ import {
   ShoppingBag,
   AlertTriangle,
   Clock,
-  Star
+  Star,
+  Paperclip,
+  ImageIcon
 } from "lucide-react";
 import { useCart } from "@/lib/providers/CartProvider";
 import ReactMarkdown from "react-markdown";
 import { getProductPrimaryImage } from "@/lib/utils/productImages";
+import ImageUploadModal from "@/components/ai/ImageUploadModal";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4001";
 
@@ -251,6 +254,7 @@ export default function AssistantPage() {
   const [chatHistory, setChatHistory] = useState([]);
   const [addedItems, setAddedItems] = useState({});
   const [cartQuantities, setCartQuantities] = useState({}); // Track quantities locally
+  const [isImageModalOpen, setIsImageModalOpen] = useState(false);
   
   const [sessionId, setSessionId] = useState("");
   const [chatId, setChatId] = useState("");
@@ -468,6 +472,105 @@ export default function AssistantPage() {
     sendMessage(optionValue);
   };
 
+  // Handle image upload and analysis
+  const handleImageSelected = async ({ file, preview }) => {
+    console.log("[Assistant] Image selected:", file.name, file.type);
+
+    // Add user message with image preview
+    const userMsg = {
+      id: generateId(),
+      role: "user",
+      content: "🖼️ Uploaded image for product recognition",
+      imagePreview: preview,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setIsLoading(true);
+
+    try {
+      // Convert file to base64
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+
+      await new Promise((resolve, reject) => {
+        reader.onload = resolve;
+        reader.onerror = reject;
+      });
+
+      const base64Data = reader.result;
+
+      console.log("[Assistant] Sending image to backend...");
+
+      const res = await fetch(`${API_BASE}/api/ai/image-search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image: base64Data,
+          mimeType: file.type,
+        }),
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || `Server error (${res.status})`);
+      }
+
+      const data = await res.json();
+
+      console.log("[Assistant] Image analysis complete:", {
+        matchCount: data.matchCount,
+        confidence: data.analysis?.confidence,
+      });
+
+      // Create assistant response with analysis and products
+      let responseText = `I found **${data.matchCount} products** matching your image!\n\n`;
+      
+      if (data.analysis) {
+        responseText += `**Identified:** ${data.analysis.productType || "Kitchen product"}\n`;
+        if (data.analysis.material) {
+          responseText += `**Material:** ${data.analysis.material}\n`;
+        }
+        if (data.analysis.description) {
+          responseText += `\n${data.analysis.description}`;
+        }
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateId(),
+          role: "assistant",
+          content: responseText,
+          products: data.products || [],
+          isImageSearch: true,
+        },
+      ]);
+    } catch (err) {
+      console.error("[Assistant] Image analysis error:", err.message);
+
+      let userMessage = "Could not analyze the image. Please try again.";
+
+      if (err.message.includes("rate-limited") || err.message.includes("quota")) {
+        userMessage = "Image recognition quota exceeded. Please try again later or use a new API key.";
+      } else if (err.message.includes("Failed to fetch")) {
+        userMessage = "Cannot connect to backend. Please ensure the server is running.";
+      } else if (err.message) {
+        userMessage = err.message;
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateId(),
+          role: "assistant",
+          content: `⚠️ ${userMessage}`,
+          isError: true,
+        },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const QUICK_SCENARIOS = [
     { icon: Home, title: "New Kitchen Setup", desc: "Get a full checklist + priority buying guide" },
     { icon: GraduationCap, title: "Student Going Abroad", desc: "Compact essentials under luggage limit" },
@@ -637,6 +740,17 @@ export default function AssistantPage() {
                         : "bg-white text-ink rounded-[20px_20px_20px_4px] border border-ink/5 w-full"
                     }`}
                   >
+                    {/* Image preview (for user messages with images) */}
+                    {msg.imagePreview && (
+                      <div className="mb-3 rounded-xl overflow-hidden border border-white/20">
+                        <img 
+                          src={msg.imagePreview} 
+                          alt="Uploaded product" 
+                          className="w-full h-auto max-h-64 object-cover"
+                        />
+                      </div>
+                    )}
+                    
                     <div className="prose prose-sm max-w-none text-inherit prose-p:my-1.5 prose-headings:my-2 prose-ul:my-1.5">
                       <ReactMarkdown 
                         components={{
@@ -699,6 +813,17 @@ export default function AssistantPage() {
         {/* ─── Floating / Fixed Bottom Input Bar ─── */}
         <div className="p-4 sm:p-5 bg-white border-t border-ink/5 shrink-0 shadow-[0_-4px_20px_rgba(0,0,0,0.02)]">
           <div className="max-w-3xl mx-auto flex items-center gap-2 sm:gap-3 rounded-2xl bg-bg border border-ink/10 p-1.5 sm:p-2 focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgba(230,126,34,0.1)] transition-all">
+            {/* Attachment button */}
+            <button
+              onClick={() => setIsImageModalOpen(true)}
+              disabled={isLoading}
+              className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 hover:bg-ink/5 text-ink-muted hover:text-brand"
+              aria-label="Upload image"
+              title="Upload product image"
+            >
+              <Paperclip size={20} />
+            </button>
+            
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -721,6 +846,13 @@ export default function AssistantPage() {
           </div>
         </div>
       </main>
+
+      {/* Image Upload Modal */}
+      <ImageUploadModal
+        isOpen={isImageModalOpen}
+        onClose={() => setIsImageModalOpen(false)}
+        onImageSelected={handleImageSelected}
+      />
     </div>
   );
 }

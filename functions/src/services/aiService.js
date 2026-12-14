@@ -252,9 +252,9 @@ async function chat(messages, sessionId, chatId) {
   const genAI = new GoogleGenerativeAI(geminiKey);
 
   const MODELS = [
-    "gemini-3.5-flash-lite", // Recommended fast Flash-Lite model
-    "gemini-3.1-flash-lite", // Fallback Flash-Lite model
-    "gemini-3-flash-preview", // Fallback Flash model
+    "gemini-3.5-flash-lite",  // Primary - confirmed working
+    "gemini-3.1-flash-lite",  // Fallback 1 - confirmed working
+    "gemini-3-flash-preview", // Fallback 2 - confirmed working
   ];
 
   let rawReply = null;

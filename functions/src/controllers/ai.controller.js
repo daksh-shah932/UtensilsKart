@@ -1,4 +1,5 @@
 const aiService = require("../services/aiService");
+const imageRecognitionService = require("../services/imageRecognition.service");
 
 async function chat(req, res) {
   // Set a long timeout — Gemini can take 15-20s on first call
@@ -84,4 +85,74 @@ async function history(req, res) {
   }
 }
 
-module.exports = { chat, health, history };
+/**
+ * Image search endpoint - analyze uploaded image and find similar products
+ * POST /api/ai/image-search
+ * Body: { image: base64String, mimeType: string }
+ */
+async function imageSearch(req, res) {
+  // Set a long timeout for image processing
+  req.setTimeout(60000);
+  res.setTimeout(60000);
+
+  try {
+    const { image, mimeType } = req.body;
+
+    if (!image) {
+      return res.status(400).json({ error: "Image data is required" });
+    }
+
+    if (!mimeType || !mimeType.startsWith("image/")) {
+      return res.status(400).json({ error: "Valid image MIME type required" });
+    }
+
+    // Remove data URL prefix if present
+    let base64Image = image;
+    if (image.includes("base64,")) {
+      base64Image = image.split("base64,")[1];
+    }
+
+    console.log("[AI Image Search] Processing image, size:", base64Image.length, "bytes");
+
+    // Analyze image and find products
+    const result = await imageRecognitionService.searchProductsByImage(
+      base64Image,
+      mimeType
+    );
+
+    return res.json({
+      success: true,
+      analysis: result.analysis,
+      products: result.products,
+      matchCount: result.matchCount,
+    });
+
+  } catch (err) {
+    console.error("[AI Image Search Error]", err.message);
+    console.error("[AI Image Search Stack]", err.stack);
+
+    const isQuota = err.message?.includes("429") || err.message?.includes("quota");
+    const isApiKey = err.message?.includes("API key") || err.message?.includes("GEMINI_API_KEY");
+
+    let userError = "Image analysis failed";
+    let statusCode = 503;
+
+    if (isQuota) {
+      userError = "Image recognition quota exceeded. Please try again later.";
+      statusCode = 429;
+    } else if (isApiKey) {
+      userError = "Gemini API key is missing or invalid.";
+      statusCode = 500;
+    } else if (err.message) {
+      userError = err.message;
+    }
+
+    return res.status(statusCode).json({
+      success: false,
+      error: userError,
+      details: err.message,
+    });
+  }
+}
+
+module.exports = { chat, health, history, imageSearch };

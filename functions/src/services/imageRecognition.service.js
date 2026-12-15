@@ -96,89 +96,166 @@ If the image is not a kitchen product, set confidence to 0 and explain in descri
 /**
  * Find similar products in the catalog based on image analysis
  * @param {Object} analysisResult - Result from analyzeProductImage
+ * @param {string|null} userContext - Optional user-provided context
  * @param {number} limit - Maximum number of products to return
  * @returns {Promise<Array>} Array of matching products with similarity scores
  */
-async function findSimilarProducts(analysisResult, limit = 10) {
+async function findSimilarProducts(analysisResult, userContext = null, limit = 10) {
   const { productType, category, material, keywords, features } = analysisResult;
+
+  const SYNONYMS = {
+    "flatware"  : ["spoon", "fork", "knife", "cutlery"],
+    "silverware": ["spoon", "fork", "knife", "cutlery"],
+    "skillet"   : ["frying pan", "pan"],
+    "kadhai"    : ["wok", "kadai"],
+    "patila"    : ["tope", "pot"],
+    "thali"     : ["tray"],           // thali → tray only, not plate
+    "katori"    : ["bowl"],
+    "strainer"  : ["colander"],
+    "ladle"     : ["ladle", "spoon"],
+    "spatula"   : ["spatula", "turner"],
+    "tawa"      : ["tawa", "pan"],
+    "barbecue"  : [],                 // strip noisy prefix words
+    "compartment": [],
+    "mess"      : [],
+  };
+
+  // Extract the core product type words
+  // Strip material words AND generic category words AND punctuation
+  const MATERIAL_WORDS = ["wooden", "wood", "stainless", "steel", "plastic", "iron",
+    "cast", "aluminium", "aluminum", "copper", "glass", "ceramic", "silicone", "nonstick",
+    "non-stick", "hard", "anodized", "coated", "bamboo", "silver", "silver-plated",
+    "enameled", "enamel", "metal", "fabric"];
+
+  const GENERIC_WORDS = ["serving", "cooking", "kitchen", "small", "large", "medium",
+    "set", "piece", "pack", "premium", "durable", "modern", "classic", "basic",
+    "vintage", "antique", "and", "with", "for"];
+
+  const cleanWord = w => w.replace(/[^a-z]/g, ""); // strip punctuation
+
+  // Simple plural → singular (handles most English kitchen terms)
+  const deplural = w => {
+    if (w.endsWith("ves")) return w.slice(0, -3) + "fe"; // knives→knife
+    if (w.endsWith("es") && w.length > 4) return w.slice(0, -2); // dishes→dish
+    if (w.endsWith("s")  && w.length > 3) return w.slice(0, -1); // spoons→spoon
+    return w;
+  };
+
+  const typeWords = (productType || "")
+    .toLowerCase()
+    .split(/[\s\/,]+/)
+    .map(cleanWord)
+    .map(deplural)
+    .filter(w => w.length > 2 && !MATERIAL_WORDS.includes(w) && !GENERIC_WORDS.includes(w));
+
+  // Expand synonyms — if Gemini says "flatware", also search for "spoon","fork","knife"
+  const expandedTypeWords = [...typeWords];
+  typeWords.forEach(w => {
+    if (SYNONYMS[w]) expandedTypeWords.push(...SYNONYMS[w]);
+  });
+
+  // Extract intent keywords from user context
+  const contextWords = (userContext || "")
+    .toLowerCase()
+    .split(/[\s\/,]+/)
+    .map(cleanWord)
+    .filter(w => w.length > 3 && !["want", "need", "this", "type", "find", "show", "like", "have", "some", "that"].includes(w));
+
+  // Combine, deduplicate
+  const searchWords = [...new Set([...expandedTypeWords, ...contextWords])];
 
   console.log("[ImageRecognition] Searching for products matching:", {
     productType,
-    category,
     material,
-    keywords,
+    typeWords,
+    contextWords,
+    searchWords,
   });
 
-  // Get all products (we'll filter and score in memory)
-  const result = await productService.listProducts({
-    page: 1,
-    limit: 1000, // Get all products for matching
-  });
+  const result = await productService.listProducts({ page: 1, limit: 1000 });
   const allProducts = result.products || [];
 
   console.log(`[ImageRecognition] Loaded ${allProducts.length} products from catalog`);
 
-  // Calculate similarity score for each product
   const scoredProducts = allProducts.map((product) => {
     let score = 0;
+    const productName = (product.name || "").toLowerCase();
+    const productDesc = (product.description || "").toLowerCase();
+    const productTags = (product.tags || []).join(" ").toLowerCase();
 
-    // Category match (highest weight)
-    if (product.category?.toLowerCase() === category?.toLowerCase()) {
-      score += 40;
+    // ── PRIORITY 1: Product type word match in NAME only ─────────────────────
+    // "serving bowl" → typeWords = ["serving", "bowl"]
+    // Only count matches in product name, NOT tags/description
+    // This prevents "Serving Tray" scoring high for a bowl image
+    let nameMatchCount = 0;
+    searchWords.forEach(word => {
+      if (productName.includes(word)) {
+        score += 100;
+        nameMatchCount++;
+      }
+      // No score for tag/desc matches — too noisy
+    });
+
+    // If none of the type words appear in the product name, penalise heavily
+    // This eliminates false positives like "Serving Tray" when searching "bowl"
+    if (searchWords.length > 0 && nameMatchCount === 0) {
+      score -= 60;
     }
 
-    // Material match
-    if (material && product.material?.toLowerCase().includes(material.toLowerCase())) {
-      score += 25;
+    // Bonus if every type word matched the product name (exact product type match)
+    if (searchWords.length > 0 && nameMatchCount === searchWords.length) {
+      score += 50;
     }
 
-    // Product type/name match
-    if (productType) {
-      const typeWords = productType.toLowerCase().split(" ");
-      const productName = (product.name || "").toLowerCase();
-      const matchingWords = typeWords.filter((word) => productName.includes(word));
-      score += matchingWords.length * 10;
+    // ── PRIORITY 2: Category match ────────────────────────────────────────────
+    const productCategory = (product.category || "").toLowerCase();
+    const imageCategory = (category || "").toLowerCase();
+    const servingCategories = ["serving", "serving utensils", "utensil", "dining ware"];
+    const bothServing = servingCategories.includes(productCategory) && servingCategories.includes(imageCategory);
+    if (productCategory === imageCategory || bothServing) {
+      score += 20;
     }
 
-    // Keyword matches in name, description, tags
-    if (keywords && keywords.length > 0) {
-      const searchText =
-        `${product.name} ${product.description} ${product.tags?.join(" ")}`.toLowerCase();
-      keywords.forEach((keyword) => {
-        if (searchText.includes(keyword.toLowerCase())) {
-          score += 5;
-        }
-      });
+    // ── PRIORITY 3: Material match — small bonus only ─────────────────────────
+    if (material && product.material) {
+      const pMat = product.material.toLowerCase();
+      const iMat = material.toLowerCase();
+      if (pMat === iMat || pMat.includes(iMat) || iMat.includes(pMat)) {
+        score += 10;
+      }
     }
 
-    // Feature matches
-    if (features && features.length > 0) {
-      const productText =
-        `${product.name} ${product.description} ${product.tags?.join(" ")}`.toLowerCase();
-      features.forEach((feature) => {
-        if (productText.includes(feature.toLowerCase())) {
-          score += 3;
-        }
-      });
-    }
+    // ── PRIORITY 4: Keyword in NAME only ─────────────────────────────────────
+    (keywords || []).forEach(kw => {
+      if (kw.length > 3 && productName.includes(kw.toLowerCase())) {
+        score += 8;
+      }
+    });
 
     // In stock bonus
-    if (product.inStock) {
-      score += 2;
-    }
+    if (product.inStock) score += 2;
 
-    return { ...product, _similarityScore: score };
+    // Tiebreaker — use rating and sales to separate equal-scoring products
+    if (product.rating)    score += Math.min(product.rating, 5) * 0.5;        // 0–2.5 pts
+    if (product.totalSold) score += Math.min(product.totalSold / 10, 3);       // 0–3 pts
+
+    return { ...product, _similarityScore: Math.round(score) };
   });
 
-  // Filter products with score > 0 and sort by score
+  // Sort by score, take top matches with score > 0
   const matches = scoredProducts
-    .filter((p) => p._similarityScore > 0)
+    .filter(p => p._similarityScore > 0)
     .sort((a, b) => b._similarityScore - a._similarityScore)
     .slice(0, limit);
 
   console.log(
     `[ImageRecognition] Found ${matches.length} matches, top score: ${matches[0]?._similarityScore || 0}`
   );
+  if (matches.length > 0) {
+    console.log("[ImageRecognition] Top 3:", matches.slice(0, 3).map(p =>
+      `${p.name} (${p.category}) score=${p._similarityScore}`
+    ));
+  }
 
   return matches;
 }
@@ -187,14 +264,15 @@ async function findSimilarProducts(analysisResult, limit = 10) {
  * Complete image search flow: analyze image + find products
  * @param {string} base64Image - Base64 encoded image
  * @param {string} mimeType - Image MIME type
+ * @param {string|null} userContext - Optional user context text
  * @returns {Promise<Object>} { analysis, products }
  */
-async function searchProductsByImage(base64Image, mimeType) {
+async function searchProductsByImage(base64Image, mimeType, userContext = null) {
   // Step 1: Analyze the image
   const analysis = await analyzeProductImage(base64Image, mimeType);
 
-  // Step 2: Find similar products
-  const products = await findSimilarProducts(analysis, 10);
+  // Step 2: Find similar products, passing user context to refine matching
+  const products = await findSimilarProducts(analysis, userContext, 10);
 
   return {
     analysis,

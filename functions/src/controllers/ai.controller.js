@@ -96,7 +96,7 @@ async function imageSearch(req, res) {
   res.setTimeout(60000);
 
   try {
-    const { image, mimeType } = req.body;
+    const { image, mimeType, context } = req.body;
 
     if (!image) {
       return res.status(400).json({ error: "Image data is required" });
@@ -113,11 +113,13 @@ async function imageSearch(req, res) {
     }
 
     console.log("[AI Image Search] Processing image, size:", base64Image.length, "bytes");
+    if (context) console.log("[AI Image Search] User context:", context);
 
-    // Analyze image and find products
+    // Analyze image and find products, passing user context
     const result = await imageRecognitionService.searchProductsByImage(
       base64Image,
-      mimeType
+      mimeType,
+      context || null
     );
 
     return res.json({

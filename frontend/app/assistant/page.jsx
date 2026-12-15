@@ -22,7 +22,6 @@ import {
 import { useCart } from "@/lib/providers/CartProvider";
 import ReactMarkdown from "react-markdown";
 import { getProductPrimaryImage } from "@/lib/utils/productImages";
-import ImageUploadModal from "@/components/ai/ImageUploadModal";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4001";
 
@@ -254,7 +253,7 @@ export default function AssistantPage() {
   const [chatHistory, setChatHistory] = useState([]);
   const [addedItems, setAddedItems] = useState({});
   const [cartQuantities, setCartQuantities] = useState({}); // Track quantities locally
-  const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+  const [attachedImage, setAttachedImage] = useState(null); // { file, preview }
   
   const [sessionId, setSessionId] = useState("");
   const [chatId, setChatId] = useState("");
@@ -374,6 +373,148 @@ export default function AssistantPage() {
     }
   };
 
+  // Handle image attachment from file input
+  const handleImageAttach = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    // Validate file type
+    if (!file.type.startsWith("image/")) {
+      alert("Please select a valid image file");
+      return;
+    }
+
+    // Validate file size (max 5MB)
+    if (file.size > 5 * 1024 * 1024) {
+      alert("Image size must be less than 5MB");
+      return;
+    }
+
+    // Create preview
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      setAttachedImage({
+        file: file,
+        preview: e.target.result,
+      });
+    };
+    reader.readAsDataURL(file);
+    
+    // Reset file input
+    e.target.value = "";
+  };
+
+  // Unified send handler for text + optional image
+  const handleSendMessage = async () => {
+    if (attachedImage) {
+      // Send image with optional text context
+      const textContext = input.trim();
+      const imageToSend = attachedImage;
+      setInput("");
+      setAttachedImage(null);
+      await sendImageMessage(imageToSend.file, imageToSend.preview, textContext);
+    } else if (input.trim()) {
+      // Send text only - sendMessage will clear input
+      await sendMessage(input);
+    }
+  };
+
+  // Send image with optional text context
+  const sendImageMessage = async (file, preview, context) => {
+    console.log("[Assistant] Sending image with context:", context || "(none)");
+
+    // Add user message with image preview and context
+    const userMsg = {
+      id: generateId(),
+      role: "user",
+      content: context || "🖼️ Find products matching this image",
+      imagePreview: preview,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setIsLoading(true);
+
+    try {
+      // Convert file to base64
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+
+      await new Promise((resolve, reject) => {
+        reader.onload = resolve;
+        reader.onerror = reject;
+      });
+
+      const base64Data = reader.result;
+
+      const res = await fetch(`${API_BASE}/api/ai/image-search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image: base64Data,
+          mimeType: file.type,
+          context: context || null,
+        }),
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || `Server error (${res.status})`);
+      }
+
+      const data = await res.json();
+
+      console.log("[Assistant] Image analysis complete:", {
+        matchCount: data.matchCount,
+        confidence: data.analysis?.confidence,
+      });
+
+      // Create assistant response with analysis and products
+      let responseText = `I found **${data.matchCount} products** matching your image!\n\n`;
+      
+      if (data.analysis) {
+        responseText += `**Identified:** ${data.analysis.productType || "Kitchen product"}\n`;
+        if (data.analysis.material) {
+          responseText += `**Material:** ${data.analysis.material}\n`;
+        }
+        if (data.analysis.description) {
+          responseText += `\n${data.analysis.description}`;
+        }
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateId(),
+          role: "assistant",
+          content: responseText,
+          products: data.products || [],
+          isImageSearch: true,
+        },
+      ]);
+    } catch (err) {
+      console.error("[Assistant] Image analysis error:", err.message);
+
+      let userMessage = "Could not analyze the image. Please try again.";
+
+      if (err.message.includes("rate-limited") || err.message.includes("quota")) {
+        userMessage = "Image recognition quota exceeded. Please try again later.";
+      } else if (err.message.includes("Failed to fetch")) {
+        userMessage = "Cannot connect to backend. Please ensure the server is running.";
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: generateId(),
+          role: "assistant",
+          content: `⚠️ ${userMessage}`,
+          isError: true,
+        },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const sendMessage = async (text) => {
     if (!text || !text.trim() || isLoading) return;
     
@@ -457,7 +598,7 @@ export default function AssistantPage() {
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage(input);
+      handleSendMessage();
     }
   };
 
@@ -470,105 +611,6 @@ export default function AssistantPage() {
     );
     // Send the selected option as the user's next message
     sendMessage(optionValue);
-  };
-
-  // Handle image upload and analysis
-  const handleImageSelected = async ({ file, preview }) => {
-    console.log("[Assistant] Image selected:", file.name, file.type);
-
-    // Add user message with image preview
-    const userMsg = {
-      id: generateId(),
-      role: "user",
-      content: "🖼️ Uploaded image for product recognition",
-      imagePreview: preview,
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setIsLoading(true);
-
-    try {
-      // Convert file to base64
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-
-      await new Promise((resolve, reject) => {
-        reader.onload = resolve;
-        reader.onerror = reject;
-      });
-
-      const base64Data = reader.result;
-
-      console.log("[Assistant] Sending image to backend...");
-
-      const res = await fetch(`${API_BASE}/api/ai/image-search`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          image: base64Data,
-          mimeType: file.type,
-        }),
-      });
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Server error (${res.status})`);
-      }
-
-      const data = await res.json();
-
-      console.log("[Assistant] Image analysis complete:", {
-        matchCount: data.matchCount,
-        confidence: data.analysis?.confidence,
-      });
-
-      // Create assistant response with analysis and products
-      let responseText = `I found **${data.matchCount} products** matching your image!\n\n`;
-      
-      if (data.analysis) {
-        responseText += `**Identified:** ${data.analysis.productType || "Kitchen product"}\n`;
-        if (data.analysis.material) {
-          responseText += `**Material:** ${data.analysis.material}\n`;
-        }
-        if (data.analysis.description) {
-          responseText += `\n${data.analysis.description}`;
-        }
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: generateId(),
-          role: "assistant",
-          content: responseText,
-          products: data.products || [],
-          isImageSearch: true,
-        },
-      ]);
-    } catch (err) {
-      console.error("[Assistant] Image analysis error:", err.message);
-
-      let userMessage = "Could not analyze the image. Please try again.";
-
-      if (err.message.includes("rate-limited") || err.message.includes("quota")) {
-        userMessage = "Image recognition quota exceeded. Please try again later or use a new API key.";
-      } else if (err.message.includes("Failed to fetch")) {
-        userMessage = "Cannot connect to backend. Please ensure the server is running.";
-      } else if (err.message) {
-        userMessage = err.message;
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: generateId(),
-          role: "assistant",
-          content: `⚠️ ${userMessage}`,
-          isError: true,
-        },
-      ]);
-    } finally {
-      setIsLoading(false);
-    }
   };
 
   const QUICK_SCENARIOS = [
@@ -812,47 +854,69 @@ export default function AssistantPage() {
 
         {/* ─── Floating / Fixed Bottom Input Bar ─── */}
         <div className="p-4 sm:p-5 bg-white border-t border-ink/5 shrink-0 shadow-[0_-4px_20px_rgba(0,0,0,0.02)]">
-          <div className="max-w-3xl mx-auto flex items-center gap-2 sm:gap-3 rounded-2xl bg-bg border border-ink/10 p-1.5 sm:p-2 focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgba(230,126,34,0.1)] transition-all">
+          <div className="max-w-3xl mx-auto">
+            {/* Attached image preview */}
+            {attachedImage && (
+              <div className="mb-3 relative inline-block">
+                <img
+                  src={attachedImage.preview}
+                  alt="Attached"
+                  className="max-h-32 rounded-xl border-2 border-brand/30 shadow-sm"
+                />
+                <button
+                  onClick={() => setAttachedImage(null)}
+                  className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center shadow-md hover:bg-red-600 transition-colors"
+                  title="Remove image"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+            
+            <div className="flex items-center gap-2 sm:gap-3 rounded-2xl bg-bg border border-ink/10 p-1.5 sm:p-2 focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgba(230,126,34,0.1)] transition-all">
             {/* Attachment button */}
-            <button
-              onClick={() => setIsImageModalOpen(true)}
-              disabled={isLoading}
-              className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 hover:bg-ink/5 text-ink-muted hover:text-brand"
-              aria-label="Upload image"
-              title="Upload product image"
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleImageAttach}
+              className="hidden"
+              id="image-attach-input"
+            />
+            <label
+              htmlFor="image-attach-input"
+              className={`shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                isLoading ? "opacity-40 cursor-not-allowed" : "hover:bg-ink/5 text-ink-muted hover:text-brand"
+              } ${attachedImage ? "bg-brand/10 text-brand" : ""}`}
+              title="Attach image"
             >
               <Paperclip size={20} />
-            </button>
+            </label>
             
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask anything... e.g. 'I need a starter set under ₹2500 for induction cooktop'"
+              placeholder={attachedImage ? "Describe what you're looking for in this image..." : "Ask anything... e.g. 'I need a starter set under ₹2500 for induction cooktop'"}
               className="flex-1 max-h-28 min-h-[44px] bg-transparent resize-none border-none focus:outline-none px-3 py-2 text-[14px] sm:text-[15px] text-ink placeholder:text-ink-muted/50 leading-normal"
               rows={1}
             />
             <button
-              onClick={() => sendMessage(input)}
-              disabled={!input.trim() || isLoading}
+              onClick={handleSendMessage}
+              disabled={(!input.trim() && !attachedImage) || isLoading}
               className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:scale-100 bg-gradient-to-br from-accent to-accent-light text-white shadow-md hover:scale-105 active:scale-95"
               aria-label="Send message"
             >
               <Send size={17} />
             </button>
           </div>
+          
           <div className="text-center mt-2 text-[11px] text-ink-muted/60">
             KitchenGenie offers real-time cookware recommendations based on Indian kitchen requirements.
+          </div>
           </div>
         </div>
       </main>
 
-      {/* Image Upload Modal */}
-      <ImageUploadModal
-        isOpen={isImageModalOpen}
-        onClose={() => setIsImageModalOpen(false)}
-        onImageSelected={handleImageSelected}
-      />
     </div>
   );
 }
